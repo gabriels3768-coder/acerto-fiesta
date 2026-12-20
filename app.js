@@ -210,12 +210,20 @@ function realFor(mk) {
 
 /* Parte de cada um no tanque (em litros): o que pagou − o que rodou (+/− Pix).
    Negativo = está usando a parte do outro (emprestado), compensado no próximo abastecimento. */
+/* Um trecho é "depois" de um abastecimento se terminou além do KM do abastecimento
+   (sem KM conhecido, vale a ordem de data/lançamento). */
+function tripAfterFuel(t, f) {
+  const odo = odoOf(f);
+  return odo != null ? t.kmEnd > odo : byDate(t, f) > 0;
+}
+const fuelOrder = (a, b) => ((odoOf(a) ?? 0) - (odoOf(b) ?? 0)) || byDate(a, b);
 function shareCalc(until) {
   const upTo = x => !until || byDate(x, until) <= 0;
+  const tripUpTo = t => !until || !tripAfterFuel(t, until);
   const L = { Gabriel: (S.settings.initialTankL || 0) / 2, 'Márcia': (S.settings.initialTankL || 0) / 2 };
-  for (const f of S.fuels) if (upTo(f)) { const sh = fuelShares(f); for (const n of DRIVERS) L[n] += f.value > 0 ? f.liters * sh[n] / f.value : 0; }
+  for (const f of S.fuels) if (!until || fuelOrder(f, until) <= 0) { const sh = fuelShares(f); for (const n of DRIVERS) L[n] += f.value > 0 ? f.liters * sh[n] / f.value : 0; }
   const factors = {};
-  for (const t of S.trips) if (upTo(t)) {
+  for (const t of S.trips) if (tripUpTo(t)) {
     const mk = monthKey(t.date); if (!(mk in factors)) factors[mk] = monthCalc(mk).factor;
     const l = tripCalc(t).L * factors[mk];
     if (t.driver === 'Ambos') { L.Gabriel -= l / 2; L['Márcia'] -= l / 2; } else if (L[t.driver] != null) L[t.driver] -= l;
@@ -229,13 +237,13 @@ function shareCalc(until) {
 
 /* Vidrinhos: quanto cada um já consumiu da própria parte desde o último abastecimento */
 function jarData() {
-  const last = [...S.fuels].sort(byDate).pop();
+  const last = [...S.fuels].sort(fuelOrder).pop();
   const at = last ? shareCalc(last) : null, now = shareCalc();
   const out = {};
   for (const n of DRIVERS) {
     const cap = at ? Math.max(0, at[n].L) : Math.max(0, (S.settings.initialTankL || 0) / 2);
     const used = Math.max(0, (at ? at[n].L : cap) - now[n].L);
-    const km = sum(S.trips.filter(t => !last || byDate(t, last) > 0), t => {
+    const km = sum(S.trips.filter(t => !last || tripAfterFuel(t, last)), t => {
       const k = tripCalc(t).km; return t.driver === 'Ambos' ? k / 2 : t.driver === n ? k : 0;
     });
     out[n] = { cap, used, left: now[n].L, km, pct: cap > 0 ? used / cap : (used > 0 ? 2 : 0) };
@@ -262,7 +270,7 @@ function jarSVG(n, x) {
 }
 function jarChart() {
   const { last, d } = jarData();
-  return `<div class="chart jars"><div class="ct">Consumo da sua parte${last ? ` · desde ${fmtDate(last.date)}` : ''}</div>
+  return `<div class="chart jars"><div class="ct">Consumo da sua parte${last ? ` · desde o abastecimento${odoOf(last) != null ? ` no KM ${N0.format(odoOf(last))}` : ` de ${fmtDate(last.date)}`}` : ''}</div>
     <div class="jar-row">${DRIVERS.map(n => { const x = d[n]; return `<div class="jar-col">
       <div class="jar-km">${N0.format(Math.round(x.km))} km</div>
       ${jarSVG(n, x)}
