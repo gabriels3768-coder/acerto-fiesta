@@ -1,5 +1,6 @@
 /* Acerto Fiesta — PWA offline-first (IndexedDB) */
 'use strict';
+const APP_VERSION = '9';
 
 /* ================= Utilidades ================= */
 const $ = (s, r = document) => r.querySelector(s);
@@ -542,6 +543,7 @@ function renderPerfil() {
       <button class="btn danger" data-act="wipe">Apagar tudo</button>
     </div>
     <p class="hint" id="storageInfo"></p>
+    <p class="hint">Versão ${APP_VERSION}</p>
   </section>`;
 
   $$('#view-perfil [data-set]').forEach(inp => inp.addEventListener('change', async () => {
@@ -1136,6 +1138,17 @@ window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instal
     $('#view-dash').innerHTML = `<div class="empty">Não foi possível abrir o banco local (IndexedDB).<br>${esc(err.message)}</div>`;
   }
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('sw.js').catch(err => console.warn('SW', err));
+    // Atualização automática: quando uma versão nova é instalada, recarrega uma vez.
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return;
+      reloading = true;
+      if ($('#sheet').hidden) location.reload(); else toast('Nova versão instalada — reabra o app para usar', 4000);
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+      reg.update().catch(() => {});
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+    }).catch(err => console.warn('SW', err));
   }
 })();
