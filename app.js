@@ -1,6 +1,6 @@
 /* Acerto Fiesta — PWA offline-first (IndexedDB) */
 'use strict';
-const APP_VERSION = '9';
+const APP_VERSION = '10';
 
 /* ================= Utilidades ================= */
 const $ = (s, r = document) => r.querySelector(s);
@@ -79,11 +79,11 @@ const DEFAULTS = {
   initialTankL: 0,      // litros no tanque quando começou a usar o app
   reserveKm: 80,        // alerta de reserva pela autonomia do painel
   rule: 'uso',          // 'uso' = cada um tem sua parte do tanque (pega emprestado e repõe) · 'meio' = igualar as partes
+  // mult = efeito da condição no km/L; ac = efeito extra quando o ar está ligado
   conditions: [
-    { id: 'cidade', name: 'Cidade', mult: 1.00 },
-    { id: 'cidade_ar', name: 'Cidade + Ar', mult: 0.88 },
-    { id: 'misto', name: 'Misto', mult: 1.12 },
-    { id: 'estrada', name: 'Estrada', mult: 1.30 },
+    { id: 'cidade', name: 'Cidade', mult: 1.00, ac: 0.88 },
+    { id: 'misto', name: 'Misto', mult: 1.12, ac: 0.92 },
+    { id: 'estrada', name: 'Estrada', mult: 1.30, ac: 0.95 },
   ],
 };
 const S = { settings: null, trips: [], fuels: [], modes: {}, settlements: [], month: monthKey(today()), view: 'dash', urls: [] };
@@ -91,11 +91,31 @@ const S = { settings: null, trips: [], fuels: [], modes: {}, settlements: [], mo
 async function loadAll() {
   const m = await DB.get('meta', 'settings');
   S.settings = { ...DEFAULTS, ...(m?.value || {}) };
-  if (!Array.isArray(S.settings.conditions) || !S.settings.conditions.length) S.settings.conditions = DEFAULTS.conditions.map(c => ({ ...c }));
+  if (!Array.isArray(S.settings.conditions) || !S.settings.conditions.length) S.settings.conditions = DEFAULTS.conditions;
+  S.settings.conditions = S.settings.conditions.map(c => ({ ...c })); // cópia: nunca alterar DEFAULTS
   S.modes = (await DB.get('meta', 'modes'))?.value || {};
   S.settlements = (await DB.get('meta', 'settlements'))?.value || [];
   S.trips = await DB.all('trips');
   S.fuels = await DB.all('fuels');
+  await migrateAc();
+}
+/* Até a versão 9 o ar era uma condição própria ("Cidade + Ar"). Agora é uma chave em cada trecho.
+   O fator do ar vem do multiplicador que o usuário já tinha, então os valores não mudam.
+   Os trechos são gravados antes do perfil: se parar no meio, a próxima abertura termina. */
+async function migrateAc() {
+  const list = S.settings.conditions, oldAc = list.find(c => c.id === 'cidade_ar'), city = list.find(c => c.id === 'cidade');
+  const trips = S.trips.filter(t => t.cond === 'cidade_ar');
+  const convert = city && (oldAc || (trips.length && Number.isFinite(city.ac)));
+  if (convert) {
+    if (oldAc) city.ac = oldAc.mult / city.mult;
+    for (const t of trips) { t.cond = 'cidade'; t.ac = true; await DB.put('trips', t); }
+    S.settings.conditions = list.filter(c => c !== oldAc);
+  }
+  let filled = false;
+  for (const c of S.settings.conditions) if (!Number.isFinite(c.ac)) {
+    c.ac = c.id === 'cidade_ar' ? 1 : DEFAULTS.conditions.find(x => x.id === c.id)?.ac ?? 0.92; filled = true;
+  }
+  if (oldAc || filled) await saveSettings();
 }
 const saveSettings = () => DB.put('meta', { key: 'settings', value: S.settings });
 const saveModes = () => DB.put('meta', { key: 'modes', value: S.modes });
@@ -117,7 +137,7 @@ function currentPrice() {
 function tripCalc(t) {
   const km = Math.max(0, (t.kmEnd || 0) - (t.kmStart || 0));
   const c = cond(t.cond);
-  const kml = S.settings.baseKmL * (c?.mult || 1);
+  const kml = S.settings.baseKmL * (c?.mult || 1) * (t.ac ? (c?.ac || 1) : 1);
   const L = kml > 0 ? km / kml : 0;
   const price = priceAt(t.date);
   return { km, kml, L, price, cost: L * price, c };
@@ -467,7 +487,7 @@ function renderHist() {
       html += `<div class="item ${esc(t.driver)}">
         ${t.photoId ? `<img class="thumb" data-photo="${esc(t.photoId)}" alt="Painel">` : '<div class="ic">🛣️</div>'}
         <div class="body"><div class="t">${esc(t.driver)} · ${fmtKm(r.km)}</div>
-          <div class="s">${N0.format(t.kmStart)} → ${N0.format(t.kmEnd)} · ${esc(r.c?.name || '')} (${N2.format(r.kml)} km/L)</div>
+          <div class="s">${N0.format(t.kmStart)} → ${N0.format(t.kmEnd)} · ${esc(r.c?.name || '')}${t.ac ? ' ❄️ ar ligado' : ''} (${N2.format(r.kml)} km/L)</div>
           <div class="s">~${fmtL(r.L)}${t.driver === 'Ambos' ? ` · ${fmtBRL(r.cost / 2)} cada` : ''}${Number.isFinite(t.autonomy) ? ` · painel: ${fmtKm(t.autonomy)} até 0` : ''}</div>
           ${t.note ? `<div class="s">📝 ${esc(t.note)}</div>` : ''}
           <div class="ops"><button class="btn sm" data-edit-trip="${t.id}">✏️ Editar</button><button class="btn sm danger" data-del-trip="${t.id}">🗑️ Excluir</button></div></div>
@@ -511,13 +531,15 @@ function renderPerfil() {
       <option value="meio" ${st.rule === 'meio' ? 'selected' : ''}>Igualar as partes (quem rodou mais paga a metade da diferença)</option></select></label>
     <label class="field"><span>Alerta de reserva quando "KM To 0" ≤ (km)</span><input data-set="reserveKm" data-num inputmode="numeric" value="${numStr(st.reserveKm, 0)}"></label>
     <h3>Condições do trajeto (multiplicador sobre o consumo base)</h3>
+    <div class="cond-row cond-head"><span>Condição</span><span>Sem ar</span><span>Com ar</span><span></span></div>
     <div id="condList">${st.conditions.map(c => `
       <div class="cond-row" data-cid="${esc(c.id)}">
         <input data-cf="name" value="${esc(c.name)}" aria-label="Nome">
         <input data-cf="mult" inputmode="decimal" value="${numStr(c.mult)}" aria-label="Multiplicador">
+        <input data-cf="ac" inputmode="decimal" value="${numStr(c.ac)}" aria-label="Multiplicador do ar-condicionado">
         <button class="x" data-cdel="${esc(c.id)}" aria-label="Remover">✕</button>
       </div>`).join('')}</div>
-    <p class="hint">Ex.: base ${N2.format(st.baseKmL)} km/L × 0,88 = ${N2.format(st.baseKmL * .88)} km/L com ar-condicionado. Menor que 1 = gasta mais.</p>
+    <p class="hint">Menor que 1 = gasta mais. "Com ar" multiplica o "Sem ar". Ex.: ${N2.format(st.baseKmL)} km/L × ${N2.format(st.conditions[0].mult)} × ${N2.format(st.conditions[0].ac)} = ${N2.format(st.baseKmL * st.conditions[0].mult * st.conditions[0].ac)} km/L em ${esc(st.conditions[0].name)} com ar.</p>
     <button class="btn sm" data-act="cond-add" style="margin-top:8px">+ Condição</button>
   </section>
 
@@ -557,10 +579,11 @@ function renderPerfil() {
   }));
   $$('#condList .cond-row').forEach(row => $$('input', row).forEach(inp => inp.addEventListener('change', async () => {
     const c = st.conditions.find(x => x.id === row.dataset.cid);
-    if (inp.dataset.cf === 'mult') {
+    if (inp.dataset.cf === 'mult' || inp.dataset.cf === 'ac') {
+      const k = inp.dataset.cf;
       const v = parseNum(inp.value);
-      if (!Number.isFinite(v) || v <= 0) { toast('Multiplicador inválido'); inp.value = numStr(c.mult); return; }
-      c.mult = v;
+      if (!Number.isFinite(v) || v <= 0) { toast('Multiplicador inválido'); inp.value = numStr(c[k]); return; }
+      c[k] = v;
     } else c.name = inp.value.trim() || c.name;
     await saveSettings(); toast('Condição salva — acertos recalculados');
   })));
@@ -707,7 +730,8 @@ function openTrip(t, autoCamera) {
   const draft = { blob: null, removePhoto: false };
   const kmStart = editing ? t.kmStart : (last ?? '');
   const drv = t?.driver || lt?.driver || 'Gabriel';
-  const cid = t?.cond || lt?.cond || S.settings.conditions[0].id;
+  const cid = cond(t?.cond || lt?.cond).id;
+  const ac = !!(t || lt)?.ac;
 
   openSheet(`
     <div class="sheet-head"><h2>${editing ? 'Editar trecho' : 'Registrar KM'}</h2><button class="icon-btn" data-close aria-label="Fechar">✕</button></div>
@@ -728,6 +752,7 @@ function openTrip(t, autoCamera) {
     <div class="field"><span>Motorista</span>${segHTML('tDrv', DRIVER_OPTS, drv)}</div>
     <div class="field"><span>Condição do trajeto</span><div class="chips" id="tCond">${S.settings.conditions.map(c =>
       `<button type="button" class="chip ${c.id === cid ? 'on' : ''}" data-cid="${esc(c.id)}">${esc(c.name)} <small>×${N2.format(c.mult)}</small></button>`).join('')}</div></div>
+    <label class="switch"><span>❄️ Ar-condicionado ligado<br><small id="tAcHint"></small></span><input type="checkbox" id="tAc" ${ac ? 'checked' : ''}></label>
     <div class="row2">
       <label class="field"><span>Data</span><input id="tDate" type="date" value="${t?.date || today()}"></label>
       <label class="field"><span>Autonomia "KM To 0" <small>(opcional)</small></span><input id="tAuto" inputmode="numeric" placeholder="ex.: 120" value="${Number.isFinite(t?.autonomy) ? t.autonomy : ''}"></label>
@@ -743,6 +768,8 @@ function openTrip(t, autoCamera) {
   const fmtInput = el => { const n = parseKm(el.value); if (Number.isFinite(n)) el.value = N0.format(n); };
 
   function update() {
+    const cc = cond(condId);
+    $('#tAcHint').textContent = `${cc.name}: faz ${N0.format(Math.round((1 - cc.ac) * 100))}% menos km por litro com o ar`;
     const a = parseKm(elStart.value), b = parseKm(elEnd.value), d = segVal($('#tDrv'));
     const autonomy = parseKm($('#tAuto').value);
     let cls = '', msg;
@@ -750,7 +777,7 @@ function openTrip(t, autoCamera) {
     else if (!Number.isFinite(a)) msg = 'Informe o KM inicial.';
     else if (b <= a) { cls = 'bad'; msg = `KM final precisa ser maior que o inicial (${N0.format(a)}).`; }
     else {
-      const r = tripCalc({ kmStart: a, kmEnd: b, cond: condId, date: $('#tDate').value || today() });
+      const r = tripCalc({ kmStart: a, kmEnd: b, cond: condId, ac: $('#tAc').checked, date: $('#tDate').value || today() });
       msg = `Trecho: <b>${fmtKm(r.km)}</b> · ${N2.format(r.kml)} km/L · ~${fmtL(r.L)} · <b>${fmtBRL(r.cost)}</b>`;
       if (d === 'Ambos') msg += `<br>Ambos: ${fmtKm(r.km / 2)} e ${fmtBRL(r.cost / 2)} para cada um`;
       if (r.km > 1500) { cls = 'warn'; msg += '<br>⚠️ Trecho muito longo — confira os números.'; }
@@ -761,6 +788,7 @@ function openTrip(t, autoCamera) {
   }
   [elEnd, elStart, $('#tAuto'), $('#tDate')].forEach(el => el.addEventListener('input', update));
   [elEnd, elStart].forEach(el => el.addEventListener('blur', () => fmtInput(el)));
+  $('#tAc').addEventListener('change', update);
   bindSeg($('#tDrv'), update);
   $('#tCond').addEventListener('click', e => {
     const b = e.target.closest('[data-cid]'); if (!b) return;
@@ -819,7 +847,7 @@ function openTrip(t, autoCamera) {
     const rec = {
       id: t?.id || uid(), createdAt: t?.createdAt || Date.now(), updatedAt: Date.now(),
       date: $('#tDate').value || today(), kmStart: a, kmEnd: b,
-      driver: segVal($('#tDrv')) || 'Gabriel', cond: condId,
+      driver: segVal($('#tDrv')) || 'Gabriel', cond: condId, ac: $('#tAc').checked,
       autonomy: Number.isFinite(autonomy) ? autonomy : null,
       note: $('#tNote').value.trim(), photoId: t?.photoId || null,
     };
@@ -1017,7 +1045,7 @@ async function exportCSV(scope) {
       const r = tripCalc(x);
       const g = x.driver === 'Gabriel' ? r.cost : x.driver === 'Ambos' ? r.cost / 2 : 0;
       const m = x.driver === 'Márcia' ? r.cost : x.driver === 'Ambos' ? r.cost / 2 : 0;
-      rows.push(['trecho', fmtDate(x.date), x.driver, x.kmStart, x.kmEnd, r.km, r.c?.name, n2(r.kml), n3(r.L), n3(r.price), n2(r.cost), n2(g), n2(m), x.autonomy ?? '', '', x.note]);
+      rows.push(['trecho', fmtDate(x.date), x.driver, x.kmStart, x.kmEnd, r.km, (r.c?.name || '') + (x.ac ? ' + ar' : ''), n2(r.kml), n3(r.L), n3(r.price), n2(r.cost), n2(g), n2(m), x.autonomy ?? '', '', x.note]);
     } else {
       rows.push(['abastecimento', fmtDate(x.date), x.payer, '', x.odo ?? '', '', '', '', n3(x.liters), n3(x.price), n2(x.value), n2(fuelShares(x).Gabriel), n2(fuelShares(x)['Márcia']), '', x.full ? 'sim' : 'não', x.note]);
     }
@@ -1097,7 +1125,7 @@ document.addEventListener('click', async e => {
     case 'json-full': return exportJSON(true);
     case 'json-light': return exportJSON(false);
     case 'cond-add':
-      S.settings.conditions.push({ id: uid(), name: 'Nova condição', mult: 1 });
+      S.settings.conditions.push({ id: uid(), name: 'Nova condição', mult: 1, ac: 0.92 });
       await saveSettings(); return renderPerfil();
     case 'ocr-warm': {
       const st = $('#warmStatus'); el.disabled = true;
