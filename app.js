@@ -1,6 +1,6 @@
 /* Acerto Fiesta — PWA offline-first (IndexedDB) */
 'use strict';
-const APP_VERSION = '10';
+const APP_VERSION = '11';
 
 /* ================= Utilidades ================= */
 const $ = (s, r = document) => r.querySelector(s);
