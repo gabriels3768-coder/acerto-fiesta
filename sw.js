@@ -1,8 +1,8 @@
 /* Acerto Fiesta — Service Worker (offline-first) */
-const VERSION = 'af-v11';
+const VERSION = 'af-v12';
 const SHELL = [
   './', './index.html', './styles.css', './app.js', './manifest.webmanifest',
-  './icons/sw4.svg', './icons/sw4-192.png', './icons/sw4-512.png',
+  './icons/sw4-prata.svg', './icons/sw4-prata-192.png', './icons/sw4-prata-512.png',
 ];
 // Hosts do OCR (Tesseract.js, núcleo WASM e dados de idioma) — guardados após o 1º uso.
 const OCR_HOSTS = ['cdn.jsdelivr.net', 'tessdata.projectnaptha.com', 'unpkg.com'];
